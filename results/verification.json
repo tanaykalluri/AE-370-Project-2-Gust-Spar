@@ -81,11 +81,11 @@
   ]
  },
  "static_limit": {
-  "tip_final": 0.14018499200908419,
+  "tip_final": 0.14018499200910223,
   "tip_exact": 0.14018615277338808,
-  "root_moment_final": 0.4999965280896657,
+  "root_moment_final": 0.4999965280893479,
   "root_moment_exact": 0.5,
-  "tip_rel_err": 8.280163774623178e-06,
-  "M_rel_err": 6.943820668570133e-06
+  "tip_rel_err": 8.280163645929126e-06,
+  "M_rel_err": 6.943821304172815e-06
  }
 }

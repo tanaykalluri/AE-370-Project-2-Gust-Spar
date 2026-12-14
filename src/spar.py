@@ -45,16 +45,22 @@ class Spar:
         N = 2 * (n + 1)
         rows, cols, kv, mv = [], [], [], []
         f = np.zeros(N)
+        # P maps lift-shape samples at the quadrature points to the full load vector:
+        # F_full = P @ s, with s_j the time factor of the lift at point x_j (s = g for quasi-steady lift)
+        nq = n * len(GP); Prow, Pcol, Pval = [], [], []; xq_all = np.empty(nq)
+
         for e in range(n):
             a = self.x[e]
             dofs = np.arange(2 * e, 2 * e + 4)
             Ke = np.zeros((4, 4)); Me = np.zeros((4, 4)); fe = np.zeros(4)
-            for t, wq in zip(GP, GW):
+            for iq, (t, wq) in enumerate(zip(GP, GW)):
                 xq = a + t * dx
                 H = hermite(t, dx); H2 = hermite_xx(t, dx)
                 Ke += wq * dx * EI(xq) * np.outer(H2, H2)
                 Me += wq * dx * m(xq) * np.outer(H, H)
                 fe += wq * dx * q_shape(xq) * H
+                j = e * len(GP) + iq; xq_all[j] = xq
+                Prow += list(dofs); Pcol += [j] * 4; Pval += list(wq * dx * q_shape(xq) * H)
             rows.append(np.repeat(dofs, 4)); cols.append(np.tile(dofs, 4))
             kv.append(Ke.ravel()); mv.append(Me.ravel())
             f[dofs] += fe
@@ -63,6 +69,9 @@ class Spar:
         self.K_full = sp.csr_matrix((np.concatenate(kv), (r, c)), shape=(N, N))
         self.M_full = sp.csr_matrix((np.concatenate(mv), (r, c)), shape=(N, N))
         self.f_full = f
+        self.P_full = sp.csr_matrix((Pval, (Prow, Pcol)), shape=(N, nq))
+        self.xq = xq_all
+        self.C_full = sp.csr_matrix((N, N))
         free = np.arange(2, N)                     # w_0 = th_0 = 0 removed
         self.free = free
         self.K = self.K_full[free][:, free].tocsc()
@@ -87,9 +96,36 @@ class Spar:
         wi, wj = om[modes[0] - 1], om[modes[1] - 1]
         A = 0.5 * np.array([[1 / wi, wi], [1 / wj, wj]])
         a, b = np.linalg.solve(A, [zeta, zeta])
-        self.C = (a * self.M + b * self.K).tocsc()
         self.rayleigh = (a, b)
+        self.C_full = (a * self.M_full + b * self.K_full).tocsr()
+        self._update_C()
         return a, b
+
+    def add_aero_damping(self, kappa, c_shape):
+        """Quasi-steady aerodynamic damping: lift -kappa * c_shape(x) * w_t per unit span.
+
+        Adds C_aero_ij = kappa * int c_shape N_i N_j dx (an external, distributed damping).
+        """
+        Ca = kappa * self.aero_matrix_full(c_shape)
+        self.C_full = (self.C_full + Ca).tocsr()
+        self.kappa_aero = kappa
+        self._update_C()
+
+    def aero_matrix_full(self, c_shape):
+        """int c_shape(x) N_i N_j dx over the span (full DOF set)."""
+        N = self.K_full.shape[0]
+        rows, cols, vals = [], [], []
+        for e in range(self.n):
+            dofs = np.arange(2 * e, 2 * e + 4); Ce = np.zeros((4, 4))
+            for t, wq in zip(GP, GW):
+                xq = self.x[e] + t * self.dx; H = hermite(t, self.dx)
+                Ce += wq * self.dx * c_shape(xq) * np.outer(H, H)
+            rows.append(np.repeat(dofs, 4)); cols.append(np.tile(dofs, 4)); vals.append(Ce.ravel())
+        return sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(N, N))
+
+    def _update_C(self):
+        f = self.free
+        self.C = self.C_full[f][:, f].tocsc()
 
     def nodal_from_function(self, w, wx):
         """Hermite interpolant DOFs (free part) of a function with slope wx."""
@@ -101,20 +137,18 @@ class Spar:
         out = np.zeros(2 * (self.n + 1)); out[self.free] = U
         return out
 
-    def root_moment(self, U, V, A, load):
+    def root_moment(self, U, V, A, load, F_row=None):
         """Root bending moment from the clamped-rotation reaction.
 
         The reaction is the residual of the theta_0 row of the *full* system,
         R = K u + C v + M a - F. It equals minus the moment the root must supply;
         with this sign convention an upward load gives a positive moment.
+        F_row overrides load * f_full[theta_0] when the load is not g(t) * f.
         """
-        a_r, b_r = self.rayleigh
         u, v, acc = self.full(U), self.full(V), self.full(A)
         row = 1  # theta_0
-        Ku = self.K_full[row] @ u
-        Mv = self.M_full[row] @ v; Kv = self.K_full[row] @ v
-        Ma = self.M_full[row] @ acc
-        R = Ku + a_r * Mv + b_r * Kv + Ma - load * self.f_full[row]
+        F = load * self.f_full[row] if F_row is None else F_row
+        R = self.K_full[row] @ u + self.C_full[row] @ v + self.M_full[row] @ acc - F
         return -float(np.squeeze(R))
 
     def moment_field(self, U, npts=4):

@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 .ipynb_checkpoints/
 .DS_Store
+results/*.log
+results/*_log.txt
+results/rerun_all.txt

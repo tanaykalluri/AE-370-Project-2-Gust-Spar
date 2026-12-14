@@ -17,8 +17,11 @@ def _accel(sp_, U, V, load, lu_M):
     return lu_M.solve(load * sp_.f - sp_.C @ V - sp_.K @ U)
 
 
-def trapezoid(spar, U0, V0, g, tf, dt, save_every=1, root_moment=False):
+def trapezoid(spar, U0, V0, g, tf, dt, save_every=1, root_moment=False, load_full=None):
     """Trapezoid rule on z' = f(z,t). Returns times, U, V (and root moment).
+
+    The load is g(t) * f by default; load_full(k) instead returns the full-length
+    load vector (root DOFs included) at step k, for loads that are not g(t) * f.
 
     U^{k+1} = U^k + dt/2 (V^k + V^{k+1})
     M (V^{k+1} - V^k) = dt/2 [ (g^k + g^{k+1}) f - C (V^k + V^{k+1}) - K (U^k + U^{k+1}) ]
@@ -31,20 +34,28 @@ def trapezoid(spar, U0, V0, g, tf, dt, save_every=1, root_moment=False):
     B = (M - 0.5 * dt * C - 0.25 * dt**2 * K).tocsc()
     lu = splu(S)                                  # factor once, reuse each step
     lu_M = splu(M) if root_moment else None
+    free = spar.free
+    if load_full is None:
+        Ffull = lambda k: g(k * dt) * spar.f_full
+    else:
+        Ffull = load_full
+    def moment(U, V, Fk):
+        A = lu_M.solve(Fk[free] - spar.C @ V - spar.K @ U)
+        return spar.root_moment(U, V, A, 0.0, F_row=Fk[1])
     U, V = U0.copy(), V0.copy()
+    Fk = Ffull(0)
     ts, Us, Vs, Mr = [0.0], [U.copy()], [V.copy()], []
     if root_moment:
-        Mr.append(spar.root_moment(U, V, _accel(spar, U, V, g(0.0), lu_M), g(0.0)))
-    gk = g(0.0)
+        Mr.append(moment(U, V, Fk))
     for k in range(nsteps):
-        gk1 = g((k + 1) * dt)
-        Vn = lu.solve(B @ V - dt * (K @ U) + 0.5 * dt * (gk + gk1) * f)
+        Fk1 = Ffull(k + 1)
+        Vn = lu.solve(B @ V - dt * (K @ U) + 0.5 * dt * (Fk[free] + Fk1[free]))
         U = U + 0.5 * dt * (V + Vn)
-        V = Vn; gk = gk1
+        V = Vn; Fk = Fk1
         if (k + 1) % save_every == 0 or k + 1 == nsteps:
             ts.append((k + 1) * dt); Us.append(U.copy()); Vs.append(V.copy())
             if root_moment:
-                Mr.append(spar.root_moment(U, V, _accel(spar, U, V, gk1, lu_M), gk1))
+                Mr.append(moment(U, V, Fk1))
     out = (np.array(ts), np.array(Us), np.array(Vs))
     return out + (np.array(Mr),) if root_moment else out
 

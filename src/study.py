@@ -44,7 +44,7 @@ def one_mode_daf(s, tg_over_T1, steps_per_T1=STEPS_PER_T1, after=2.5):
     marched with the same trapezoid rule, and takes M_root = q(t) * M_root[phi1].
     """
     om, V = s.eig(1); w1 = om[0]; phi = V[:, 0]
-    a, b = s.rayleigh; c1 = a + b * w1**2            # = 2 zeta_1 w1
+    c1 = float(phi @ (s.C @ phi))                    # modal damping, = 2 zeta_1 w1
     p1 = phi @ s.f
     Mphi = s.root_moment(phi, 0 * phi, 0 * phi, 0.0)  # elastic root moment of mode 1
     tg = tg_over_T1 * s.T1; dt = s.T1 / steps_per_T1
@@ -59,3 +59,65 @@ def one_mode_daf(s, tg_over_T1, steps_per_T1=STEPS_PER_T1, after=2.5):
         q, v = Ainv @ rhs; gk = gk1
         qmax = max(qmax, abs(q))
     return qmax * abs(Mphi) / s.M_root_static
+
+
+# ---------------------------------------------------------------------------
+# Unsteady gust lift (Kussner) and quasi-steady aerodynamic damping
+# ---------------------------------------------------------------------------
+# Sears-Sparks approximation of the Kussner function, s = 2 V t / c (semi-chords):
+#   psi(s) = 1 - 0.5 exp(-0.13 s) - 0.5 exp(-s)
+KUSSNER_A = np.array([0.5, 0.5])
+KUSSNER_B = np.array([0.13, 1.0])
+K_RED = 0.15         # reduced frequency of mode 1, k1 = omega1 c_r / (2V)  (baseline)
+ZETA_AERO = 0.10     # aerodynamic damping ratio of mode 1 (baseline)
+
+
+def make_aero_spar(lam, zeta_aero=ZETA_AERO, n=N_STUDY, zeta=ZETA):
+    """Spar with structural Rayleigh damping plus strip-theory aerodynamic damping
+    -kappa c(x)/c_r w_t, with kappa set so mode 1 has aerodynamic damping ratio zeta_aero."""
+    s = make_spar(lam, n=n, zeta=zeta)
+    if zeta_aero > 0:
+        om, V = s.eig(1); phi = V[:, 0]
+        Ca1 = s.aero_matrix_full(taper(lam, 1))[s.free][:, s.free]
+        kappa = 2 * om[0] * zeta_aero / float(phi @ (Ca1 @ phi))
+        s.add_aero_damping(kappa, taper(lam, 1))
+    s.zeta_aero = zeta_aero
+    return s
+
+
+def kussner_lag(t, tg, T):
+    """z(t) = int_0^t exp(-(t-tau)/T) g'(tau) dtau for the 1-cosine gust (closed form).
+
+    t: array of times (nt,), T: array of time constants (nq,). Returns (nt, nq)."""
+    t = np.asarray(t, float)[:, None]; a = 1.0 / np.asarray(T, float)[None, :]
+    w = 2 * np.pi / tg; amp = np.pi / tg
+    def inside(tt):
+        return amp * (a * np.sin(w * tt) - w * np.cos(w * tt) + w * np.exp(-a * tt)) / (a**2 + w**2)
+    tc = np.minimum(t, tg)
+    z = inside(tc)
+    return np.where(t <= tg, z, z * np.exp(-a * (t - tg)))
+
+
+def gust_response_aero(s, tg_over_T1, k_red=K_RED, steps_per_T1=STEPS_PER_T1, after=2.5):
+    """Gust response with Kussner lift build-up at every spanwise quadrature point.
+
+    Lift per span: q0 c(x)/c_r [ g(t) - sum_i A_i z_i(x,t) ], with time constants
+    T_i(x) = (c(x)/c_r) * (c_r / 2V) / b_i and c_r/(2V) = k_red / omega1.
+    k_red = 0 recovers the quasi-steady lift q0 c(x)/c_r g(t)."""
+    tg = tg_over_T1 * s.T1; dt = s.T1 / steps_per_T1
+    nsteps = int(round((tg + after * s.T1) / dt))
+    t = np.arange(nsteps + 1) * dt
+    g = one_minus_cosine(tg)(t)
+    S = np.repeat(g[:, None], len(s.xq), axis=1)
+    if k_red > 0:
+        lam_c = s.q_shape(s.xq)                     # c(x)/c_r at the quadrature points
+        tau0 = k_red / s.omega[0]
+        for A, b in zip(KUSSNER_A, KUSSNER_B):
+            S -= A * kussner_lag(t, tg, tau0 * lam_c / b)
+    F = (s.P_full @ S.T).T                         # (nsteps+1, N_full)
+    z0 = np.zeros(s.K.shape[0])
+    tt, U, V, Mr = trapezoid(s, z0, z0, None, nsteps * dt, dt, root_moment=True,
+                             load_full=lambda k: F[k])
+    return dict(t=tt, U=U, V=V, Mroot=Mr, tg=tg, dt=dt,
+                daf_root=np.max(np.abs(Mr)) / s.M_root_static,
+                daf_tip=np.max(np.abs(U[:, -2])) / s.tip_static)

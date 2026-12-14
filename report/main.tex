@@ -1,0 +1,321 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,mathtools,amssymb,booktabs,graphicx,siunitx,microtype,xcolor}
+\usepackage[hidelinks,hypertexnames=false]{hyperref}
+\usepackage{float}
+\graphicspath{{figures/}}
+\setlength{\parskip}{0.35em}
+\setlength{\parindent}{0pt}
+% Team TODO marker: search for \teamtodo before submitting and remove every one.
+\newcommand{\teamtodo}[1]{\textcolor{red}{\textbf{[TEAM TODO: #1]}}}
+
+\title{How Hard Does a Gust Hit a Flexible Wing?\\[3pt]
+\large Dynamic Amplification of Bending Moment in a Tapered Wing Spar}
+\author{Tanay Kalluri \quad Vivek Limaye \quad Pranav Kathiresan\\[6pt]
+\small AE 370: Aerospace Numerical Methods \textbar{} Group Project 2}
+\date{Fall 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Gust loads size the wing structure of most transport aircraft, and certification requires that a family of ``1-cosine'' gusts of different lengths be applied to find the one that produces the largest load. A quasi-static analysis treats the wing as rigid and misses the overshoot caused by the wing's own bending vibration. We pose the gust problem as an initial boundary value problem (IBVP) for a damped, tapered Euler--Bernoulli cantilever and solve it with the method of lines: cubic Hermite finite elements in space, extending the static tapered-spar model of Lecture~19, and the trapezoid rule in time. We chose the trapezoid rule from the location of the semi-discrete eigenvalues, which lie on or near the imaginary axis and spread as $\Delta x^{-2}$. We verify the solver against the exact natural frequencies and the exact free vibration of a uniform cantilever, and against Lecture~19's exact static solution. The measured convergence rates are $O(\Delta x^4)$ in space and $O(\Delta t^2)$ in time, matching the analysis. Across gust durations and taper ratios, the root bending moment peaks at 1.43--1.55 times its quasi-static value for a gust lasting about $1.1$ first-bending periods. More taper reduces the root amplification, but it also makes a common single-mode estimate under-predict the peak by up to 26\% within the certification gust range. Short gusts that barely load the root still produce outboard bending moments up to about twice their static values.
+\end{abstract}
+
+%=====================================================================
+\section{Premise}
+\subsection{Motivation and questions}
+When an aircraft flies through a vertical gust, the change in angle of attack produces a sudden lift increment spread along the span. If the wing were rigid, the bending moment at the wing root would simply follow the lift. A real wing is a flexible cantilever with a first bending period of a fraction of a second, so it responds dynamically: a load that rises and falls on a time scale comparable to that period can make the wing overshoot its static deflection and carry a larger root bending moment than the same load applied slowly. Because the root bending moment sets the size and weight of the wing box, this overshoot directly affects how heavy a wing has to be. Certification rules acknowledge this by requiring a ``tuned'' discrete gust analysis: the gust shape is fixed as a 1-cosine pulse, but its length must be varied to find the most critical case for the flexible airplane~\cite{far25341}.
+
+Our group was drawn to this problem because it connects the numerical methods of the second half of AE~370 directly to a structural design question we have seen in our aerospace structures and loads coursework. In Lecture~19 we computed the static deflection and bending moment of a tapered wing spar under uniform lift. Here we ask what happens when that lift arrives as a gust. Specifically, we pose three questions:
+\begin{enumerate}
+\item[\textbf{Q1.}] How does the peak root bending moment, relative to its quasi-static value, depend on the gust duration $t_g$ compared with the wing's first bending period $T_1$? Which gust duration is the worst case?
+\item[\textbf{Q2.}] How does spanwise taper, which changes how stiffness and mass are distributed along the span, change that worst case?
+\item[\textbf{Q3.}] Are the higher bending modes important, or does a single-mode model (a common hand estimate) capture the peak load? How is the dynamic load distributed along the span, not only at the root?
+\end{enumerate}
+
+\subsection{The initial boundary value problem}
+We model the main spar as a damped Euler--Bernoulli cantilever of span $L$, clamped at the fuselage ($x=0$) and free at the tip ($x=L$). Its transverse deflection $w(x,t)$ satisfies
+\begin{equation}\label{eq:pde}
+m(x)\,\frac{\partial^2 w}{\partial t^2} + \mathcal{D}\!\left[\frac{\partial w}{\partial t}\right]
++ \frac{\partial^2}{\partial x^2}\!\left(EI(x)\,\frac{\partial^2 w}{\partial x^2}\right) = q(x,t),
+\qquad 0<x<L,\quad t>0,
+\end{equation}
+where $m$ is mass per unit span, $EI$ is the bending stiffness, $q$ is the gust lift per unit span, and $\mathcal{D}$ is a light structural damping operator defined in Section~\ref{sec:damping}. The boundary conditions are those of Lecture~19's spar, now holding for all time:
+\begin{equation}\label{eq:bc}
+w(0,t)=0,\qquad \frac{\partial w}{\partial x}(0,t)=0,\qquad
+EI\,\frac{\partial^2 w}{\partial x^2}\Big|_{x=L}=0,\qquad
+\frac{\partial}{\partial x}\!\left(EI\,\frac{\partial^2 w}{\partial x^2}\right)\Big|_{x=L}=0,
+\end{equation}
+that is, no deflection or rotation at the root, and no bending moment or shear force at the tip. The aircraft is in steady 1-g flight before the gust. Since the problem is linear, we study only the increment due to the gust, so the initial conditions are
+\begin{equation}\label{eq:ic}
+w(x,0)=0,\qquad \frac{\partial w}{\partial t}(x,0)=0.
+\end{equation}
+The quantity that sizes the structure is the bending moment $M(x,t)=EI\,w_{xx}$, especially at the root, $M(0,t)$.
+
+\paragraph{Spar properties and gust load.} We describe the planform by a linear chord distribution $c(x)=c_r\,[1-(1-\lambda_c)\,x/L]$ with taper ratio $\lambda_c=c_{\rm tip}/c_{\rm root}$. We treat the spar as a thin-walled box whose depth and width scale with the local chord and whose wall thickness is constant. Its second moment of area then scales as $c^3$ and its mass per span as $c$:
+\begin{equation}\label{eq:props}
+EI(x)=EI_r\left[\frac{c(x)}{c_r}\right]^3,\qquad m(x)=m_r\,\frac{c(x)}{c_r}.
+\end{equation}
+Using strip theory, the gust lift per span is proportional to the local chord and to the gust velocity, so
+\begin{equation}\label{eq:load}
+q(x,t)=q_0\,\frac{c(x)}{c_r}\,g(t),\qquad
+g(t)=\begin{cases}\tfrac12\left[1-\cos\left(\dfrac{2\pi t}{t_g}\right)\right], & 0\le t\le t_g,\\[4pt] 0, & t>t_g,\end{cases}
+\end{equation}
+which is the 1-cosine gust shape of the certification rules~\cite{far25341}, encountered at constant airspeed $V$ so that the gust duration is $t_g=2H/V$ for gust gradient distance $H$. Problem~\eqref{eq:props}--\eqref{eq:load} is shown in Fig.~\ref{fig:setup}.
+
+\paragraph{Nondimensional form and parameters.} We scale length by $L$, mass per span by $m_r$, stiffness by $EI_r$, and time by $\sqrt{m_rL^4/EI_r}$. With this scaling the uniform spar's first natural frequency is $\omega_1=(1.8751)^2=3.516$, and the problem depends only on $\lambda_c$, the damping ratio $\zeta$, and the gust duration. Because the problem is linear, the load amplitude $q_0$ scales every response equally, and we report the \emph{dynamic amplification factor} (DAF)
+\begin{equation}\label{eq:daf}
+\mathrm{DAF}=\frac{\max_t |M(0,t)|}{M_{\rm static}(0)},
+\end{equation}
+where $M_{\rm static}$ is the root moment under the peak gust load $q_0 c(x)/c_r$ applied statically. A DAF above one means a quasi-static analysis is unconservative. We consider taper ratios $0.2\le\lambda_c\le1$, gust durations $0.1\le t_g/T_1\le5$, and $\zeta=2\%$, typical of a metallic wing structure without aerodynamic damping. To connect $t_g/T_1$ with the certification gust range, consider an illustrative transport wing with first bending frequency \SI{2}{\hertz} ($T_1=\SI{0.5}{\second}$) flying at $V=\SI{200}{\meter\per\second}$. The required gust gradients $H=30$--$350$~ft (9.1--\SI{106.7}{\meter})~\cite{far25341} then correspond to $0.18\le t_g/T_1\le2.13$, which spans the resonant range of the wing. This mapping is only an illustration; the nondimensional results apply to any wing through its own $T_1$.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.92\textwidth]{problem_setup.png}
+\caption{(a) Spanwise stiffness and mass/lift distributions for three taper ratios, Eq.~\eqref{eq:props}. (b) The 1-cosine gust time history $g(t)$ of Eq.~\eqref{eq:load}.}\label{fig:setup}
+\end{figure}
+
+\subsection{Why the IBVP must be solved numerically}
+For a uniform, undamped cantilever the natural modes are known in closed form, but this is no longer true once $EI$ and $m$ vary along the span: the mode shapes of a tapered beam satisfy a variable-coefficient fourth-order eigenvalue problem without elementary solutions. Even with modes available, answering Q1--Q3 requires the full time history of the response to a finite-duration pulse, its maximum over time, and a bending moment that depends on two spatial derivatives of the solution and therefore converges slowly in a truncated modal series. Q3 in particular asks how much a single-mode approximation misses, which needs a reference that includes all the modes the grid can resolve. These requirements call for a discretization in space and time whose accuracy we can control and measure, which is what we develop next.
+
+%=====================================================================
+\section{Numerical Method}
+We use the method of lines (Lecture~20): discretize Eq.~\eqref{eq:pde} in space to obtain a system of ordinary differential equations, then advance that system with a time stepper chosen from the location of its eigenvalues (Lectures~12, 13, and 21).
+
+\subsection{Spatial discretization: cubic Hermite finite elements}
+\paragraph{Weak form.} We follow the three steps of Lectures~17 and 19, treating the inertia and damping terms like the load. The root conditions $w=w_x=0$ are essential and go into the space $\mathcal V=\{v: v(0)=v'(0)=0\}$. The tip conditions on $EI\,w_{xx}$ and $(EI\,w_{xx})_x$ are natural. Multiplying Eq.~\eqref{eq:pde} by $v\in\mathcal V$, adding the tip shear and moment residuals weighted by $v(1)$ and $v'(1)$, and integrating by parts twice, the tip terms cancel exactly as in Lecture~19 and the root terms vanish because $v(0)=v'(0)=0$. At every time $t$ the solution must satisfy
+\begin{equation}\label{eq:weak}
+\int_0^1 m\,w_{tt}\,v\,dx+\int_0^1 \mathcal{D}[w_t]\,v\,dx+\int_0^1 EI\,w_{xx}\,v''\,dx=\int_0^1 q\,v\,dx\qquad\text{for all } v\in\mathcal V.
+\end{equation}
+
+\paragraph{Basis with time-dependent weights.} The stiffness term puts two derivatives on each function, so as in Lecture~19 we use cubic Hermite functions $\phi_k,\psi_k$ on a uniform mesh $x_k=k\Delta x$, $\Delta x=1/n$, which carry a value and a slope at each node. As in Lecture~20, the basis depends only on $x$ and the weights carry the time dependence:
+\begin{equation}\label{eq:expansion}
+w_a(x,t)=\sum_{k=1}^{n}\Big[w_k(t)\,\phi_k(x)+\theta_k(t)\,\psi_k(x)\Big],\qquad
+\mathbf U(t)=\big[w_1,\theta_1,\ldots,w_n,\theta_n\big]^T\in\mathbb R^{2n}.
+\end{equation}
+The clamped root removes $\phi_0$ and $\psi_0$. Substituting Eq.~\eqref{eq:expansion} into Eq.~\eqref{eq:weak} with $v=\phi_j,\psi_j$, the time derivatives act only on the weights, which gives the semi-discrete system
+\begin{equation}\label{eq:semidiscrete}
+\mathbf M\,\ddot{\mathbf U}+\mathbf C\,\dot{\mathbf U}+\mathbf K\,\mathbf U=g(t)\,\mathbf f,\qquad \mathbf U(0)=\dot{\mathbf U}(0)=\mathbf 0,
+\end{equation}
+with the element-by-element integrals (shape functions $N_i\in\{\phi_e,\psi_e,\phi_{e+1},\psi_{e+1}\}$ on element $e$)
+\begin{equation}\label{eq:element}
+K^{(e)}_{ij}=\int_{x_e}^{x_{e+1}}EI\,N_i''N_j''\,dx,\qquad
+M^{(e)}_{ij}=\int_{x_e}^{x_{e+1}}m\,N_iN_j\,dx,\qquad
+f^{(e)}_{i}=\int_{x_e}^{x_{e+1}}\frac{c(x)}{c_r}\,N_i\,dx .
+\end{equation}
+$\mathbf K$ is Lecture~19's stiffness matrix. $\mathbf M$ is the new \emph{consistent mass matrix}; for constant $m$ on an element it is the familiar $\tfrac{m\Delta x}{420}\begin{bsmallmatrix}156&22\Delta x&54&-13\Delta x\\ 22\Delta x&4\Delta x^2&13\Delta x&-3\Delta x^2\\ 54&13\Delta x&156&-22\Delta x\\ -13\Delta x&-3\Delta x^2&-22\Delta x&4\Delta x^2\end{bsmallmatrix}$. We evaluate all integrals with four-point Gauss--Legendre quadrature, which is exact for our cubic $EI$ and linear $m$. Both matrices are symmetric positive definite and banded (at most six nonzeros per row), and no row is a boundary condition.
+
+\paragraph{Damping model.}\label{sec:damping} We use Rayleigh damping, $\mathbf C=a\mathbf M+b\mathbf K$, the discrete form of $\mathcal D[w_t]=a\,m\,w_t+b\,(EI\,w_{xxt})_{xx}$. Each mode $k$ then has damping ratio $\zeta_k=a/(2\omega_k)+b\,\omega_k/2$, and we choose $a,b$ so that $\zeta_1=\zeta_2=2\%$. Higher modes are damped more strongly, which is physically reasonable for structural damping.
+
+\paragraph{Root bending moment.} Differentiating $w_a$ twice gives a bending moment $EI\,w_{a,xx}$ that is only $O(\Delta x^2)$ accurate and jumps between elements (Lecture~19). For the root moment we instead use the reaction of the clamped root. We assemble the full system including the root degrees of freedom and evaluate the residual of the $\theta_0$ row,
+\begin{equation}\label{eq:reaction}
+M(0,t)=-\Big[\mathbf K_{\rm full}\mathbf u+\mathbf C_{\rm full}\dot{\mathbf u}+\mathbf M_{\rm full}\ddot{\mathbf u}-g(t)\mathbf f_{\rm full}\Big]_{\theta_0},
+\end{equation}
+which is the moment the root must supply to keep the clamp in equilibrium. Because it is computed from the weak form rather than from a second derivative, it converges at the rate of the displacements, which we confirm in Section~\ref{sec:verify}. For the spanwise moment distribution, we use $EI(w_{a,xx}+b\,\dot w_{a,xx})$ at element midpoints.
+
+\subsection{From second-order to first-order form}
+Every time stepper in Lectures~10--13 advances $\dot{\mathbf z}=\mathbf f(\mathbf z,t)$. With $\mathbf V=\dot{\mathbf U}$ and $\mathbf z=[\mathbf U;\mathbf V]\in\mathbb R^{4n}$, Eq.~\eqref{eq:semidiscrete} becomes
+\begin{equation}\label{eq:firstorder}
+\dot{\mathbf z}=\mathbf f(\mathbf z,t)=\mathbf J\mathbf z+g(t)\begin{bmatrix}\mathbf 0\\ \mathbf M^{-1}\mathbf f\end{bmatrix},
+\qquad
+\mathbf J=\begin{bmatrix}\mathbf 0&\mathbf I\\ -\mathbf M^{-1}\mathbf K&-\mathbf M^{-1}\mathbf C\end{bmatrix}.
+\end{equation}
+The right-hand side is linear in $\mathbf z$, so Lecture~12's model problem $\dot z=\lambda z$ applies directly to each eigenvalue of $\mathbf J$ without any linearization.
+
+\subsection{Choosing the time stepper: where the eigenvalues lie}
+\paragraph{Eigenvalues of the semi-discrete spar.} Write $\mathbf K\boldsymbol\varphi_k=\omega_k^2\mathbf M\boldsymbol\varphi_k$ for the discrete natural frequencies $\omega_k$. With $\mathbf C=\mathbf 0$, the eigenvalues of $\mathbf J$ are $\lambda=\pm i\omega_k$: purely imaginary, like Lecture~21's advection and wave examples, because the undamped beam conserves energy. With Rayleigh damping they become $\lambda=-\zeta_k\omega_k\pm i\omega_k\sqrt{1-\zeta_k^2}$. The low modes sit just left of the imaginary axis, while the highest modes, for which $\zeta_k=b\omega_k/2>1$, become overdamped and move onto the negative real axis. The slowest mode belongs to the beam and does not change under refinement. The fastest belongs to the grid: the stiffness entries scale as $EI/\Delta x^3$ and the mass entries as $m\Delta x$, so $\omega_{\max}\sim\sqrt{EI/m}\,/\Delta x^2$. Table~\ref{tab:eigs} confirms this: each halving of $\Delta x$ multiplies $\omega_{\max}$, and the stiffness ratio $\omega_{\max}/\omega_1$, by about four. The semi-discrete beam is therefore \emph{stiff} in Lecture~13's sense, and refining the grid makes it stiffer, just as for the heat equation in Lecture~21, except that the spread is now along the imaginary axis.
+
+\begin{table}[H]\centering\small
+\caption{Extreme discrete natural frequencies of the tapered spar ($\lambda_c=0.3$) and the largest stable RK4 step, $\Delta t\le 2.83/\omega_{\max}$.}\label{tab:eigs}
+\begin{tabular}{@{}rrrrr@{}}\toprule
+$n$ & $\omega_1$ & $\omega_{\max}$ & $\omega_{\max}/\omega_1$ & RK4 limit $\Delta t/T_1$\\\midrule
+4 & 4.0819 & $4.56\times10^{2}$ & 112 & $4.0\times10^{-3}$\\
+8 & 4.0817 & $2.22\times10^{3}$ & 544 & $8.3\times10^{-4}$\\
+16 & 4.0817 & $1.02\times10^{4}$ & 2511 & $1.8\times10^{-4}$\\
+32 & 4.0817 & $4.47\times10^{4}$ & 10953 & $4.1\times10^{-5}$\\
+64 & 4.0817 & $1.89\times10^{5}$ & 46199 & $9.7\times10^{-6}$\\\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Candidates.} We compared three methods from the course (Fig.~\ref{fig:stability}):
+\begin{itemize}
+\item \emph{Explicit methods.} Forward Euler and AB2 have stability regions that touch the imaginary axis only at the origin, so they are unstable for every $\Delta t$ on an undamped beam. RK4 covers the imaginary axis out to $|w|\approx2.83$, which requires $\Delta t\le2.83/\omega_{\max}\propto\Delta x^2$. At our production grid ($n=32$) this is $\Delta t\le4.1\times10^{-5}\,T_1$, about 24{,}000 steps per first-mode period, spent only to keep grid-scale modes that carry almost no load from blowing up. At $\Delta t=T_1/40$, RK4's energy grows by a factor of $10^{26}$ within ten periods (Fig.~\ref{fig:stability}b).
+\item \emph{BDF2.} BDF2 is A-stable, so any $\Delta t$ is stable. However, as Lecture~21 warned for waves, its region strictly contains the imaginary axis away from the origin, so it multiplies every oscillatory mode by a factor smaller than one in magnitude at every step. This \emph{numerical} damping lost 16\% of the energy of an undamped free vibration in ten periods at $\Delta t=T_1/40$ (Fig.~\ref{fig:stability}b). Because our quantity of interest is an overshoot set by a 2\% physical damping ratio, artificial damping of this size would bias the result.
+\item \emph{Trapezoid rule.} Its stability region is exactly the closed left half-plane, so it is A-stable, and its boundary is the imaginary axis: oscillatory modes are neither amplified nor damped. Energy is conserved to round-off (Fig.~\ref{fig:stability}b), and the only damping in our solutions is the physical damping we put in.
+\end{itemize}
+We therefore use the trapezoid rule. For second-order structural systems this is the same scheme as Newmark's average-acceleration method~\cite{newmark}. Its one weakness from Lecture~21, ringing of very fast modes with a sharp initial condition, does not arise here: the 1-cosine load starts smoothly from zero, and Rayleigh damping moves the grid-scale modes onto the negative real axis, where a fixed fine step keeps $|w|$ moderate for the modes that matter.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=\textwidth]{stability.png}
+\caption{(a) Scaled eigenvalues $w=\Delta t\,\lambda$ of the semi-discrete spar ($n=16$, $\lambda_c=0.3$, $\Delta t=T_1/40$) with the stability boundaries of RK4 (stable inside), BDF2 (stable outside), and trapezoid (stable on and left of the imaginary axis). Most eigenvalues lie far off the plotted window. (b) Energy $E=\tfrac12\mathbf V^T\mathbf M\mathbf V+\tfrac12\mathbf U^T\mathbf K\mathbf U$ of an undamped free vibration starting from the static deflected shape.}\label{fig:stability}
+\end{figure}
+
+\subsection{Derivation, accuracy, and stability of the trapezoid method}
+\paragraph{Derivation.} Integrating Eq.~\eqref{eq:firstorder} over one step gives $\mathbf z(t_{k+1})=\mathbf z(t_k)+\int_{t_k}^{t_{k+1}}\mathbf f(\mathbf z,t)\,dt$. As in Lecture~10, we approximate the integrand by its linear interpolant through $t_k$ and $t_{k+1}$ and integrate that exactly:
+\begin{equation}\label{eq:trap}
+\mathbf z^{k+1}=\mathbf z^k+\frac{\Delta t}{2}\Big[\mathbf f(\mathbf z^k,t_k)+\mathbf f(\mathbf z^{k+1},t_{k+1})\Big].
+\end{equation}
+
+\paragraph{Truncation error.} The error of linear interpolation of $\mathbf f(t)=\dot{\mathbf z}(t)$ on $[t_k,t_{k+1}]$ is $\tfrac12\ddot{\mathbf f}(\xi)(t-t_k)(t-t_{k+1})$. Integrating it gives a local truncation error of $-\tfrac{\Delta t^3}{12}\,\dddot{\mathbf z}(\xi)$, which is $O(\Delta t^3)$ per step. Accumulated over $T/\Delta t$ steps, the global error is $O(\Delta t^2)$, so the method is second order.
+
+\paragraph{Absolute stability.} Applied to $\dot z=\lambda z$ with $w=\Delta t\lambda$, Eq.~\eqref{eq:trap} gives $z^{k+1}=R(w)z^k$ with
+\begin{equation}\label{eq:R}
+R(w)=\frac{1+w/2}{1-w/2},\qquad |R(w)|\le1\iff \mathrm{Re}\,w\le0,\qquad |R(iy)|=1\ \ \forall y\in\mathbb R .
+\end{equation}
+Every eigenvalue of $\mathbf J$ has $\mathrm{Re}\,\lambda\le0$, so the scheme is stable at any $\Delta t$, and the step is set by accuracy alone.
+
+\paragraph{Phase error and the choice of $\Delta t$.} For an undamped mode, $w=i\omega\Delta t$ and $R=e^{i\tilde\omega\Delta t}$ with $\tilde\omega\Delta t=2\arctan(\omega\Delta t/2)$. Expanding,
+\begin{equation}\label{eq:phase}
+\frac{\tilde\omega-\omega}{\omega}=-\frac{(\omega\Delta t)^2}{12}+O\big((\omega\Delta t)^4\big),
+\end{equation}
+so the only error in an oscillatory mode is a small, second-order lengthening of its period, with no change in amplitude. This lets us choose $\Delta t$ from the highest mode we need to resolve, which we do in Section~\ref{sec:params}.
+
+\paragraph{Exact energy conservation.} For $\mathbf C=\mathbf 0$ and $g=0$, Eq.~\eqref{eq:trap} reads $\mathbf U^{k+1}-\mathbf U^k=\tfrac{\Delta t}{2}(\mathbf V^{k+1}+\mathbf V^k)$ and $\mathbf M(\mathbf V^{k+1}-\mathbf V^k)=-\tfrac{\Delta t}{2}\mathbf K(\mathbf U^{k+1}+\mathbf U^k)$. Multiplying the second equation by $(\mathbf V^{k+1}+\mathbf V^k)^T$, substituting the first, and using the symmetry of $\mathbf M$ and $\mathbf K$ gives
+\begin{equation}
+\tfrac12\mathbf V^{k+1\,T}\mathbf M\mathbf V^{k+1}+\tfrac12\mathbf U^{k+1\,T}\mathbf K\mathbf U^{k+1}
+=\tfrac12\mathbf V^{k\,T}\mathbf M\mathbf V^{k}+\tfrac12\mathbf U^{k\,T}\mathbf K\mathbf U^{k},
+\end{equation}
+so the discrete energy is conserved exactly, the discrete counterpart of $|R(iy)|=1$.
+
+\paragraph{Spatial error and the global error.} Lecture~19 showed that cubic Hermite elements approximate $w$ to $O(\Delta x^4)$ and $w_{xx}$ (hence $EI\,w_{xx}$) to $O(\Delta x^2)$. For the dynamic problem, the discrete frequencies are Rayleigh quotients of the same energy inner product, so their error is the square of the $O(\Delta x^2)$ energy-norm error, that is, $O(\Delta x^4)$. The root reaction~\eqref{eq:reaction} inherits the displacement rate. Following Lecture~21, the global error of the fully discrete method is
+\begin{equation}\label{eq:globalerror}
+\|e\|=O(\Delta x^4)+O(\Delta t^2),
+\end{equation}
+and we measure each part separately in Section~\ref{sec:verify}.
+
+\subsection{Algorithm and cost}
+Eliminating $\mathbf U^{k+1}$ from Eq.~\eqref{eq:trap} with Eq.~\eqref{eq:firstorder} gives one linear solve per step for the new velocity:
+\begin{align}
+\big(\mathbf M+\tfrac{\Delta t}{2}\mathbf C+\tfrac{\Delta t^2}{4}\mathbf K\big)\mathbf V^{k+1}
+&=\big(\mathbf M-\tfrac{\Delta t}{2}\mathbf C-\tfrac{\Delta t^2}{4}\mathbf K\big)\mathbf V^{k}-\Delta t\,\mathbf K\mathbf U^k+\tfrac{\Delta t}{2}\big(g^k+g^{k+1}\big)\mathbf f,\label{eq:update1}\\
+\mathbf U^{k+1}&=\mathbf U^k+\tfrac{\Delta t}{2}\big(\mathbf V^k+\mathbf V^{k+1}\big).\label{eq:update2}
+\end{align}
+The algorithm is:
+\begin{enumerate}
+\item Build the mesh and assemble $\mathbf K$, $\mathbf M$, $\mathbf f$ element by element from Eq.~\eqref{eq:element}; delete the two root degrees of freedom; form $\mathbf C=a\mathbf M+b\mathbf K$.
+\item Form $\mathbf S=\mathbf M+\tfrac{\Delta t}{2}\mathbf C+\tfrac{\Delta t^2}{4}\mathbf K$ and compute its sparse LU factorization once. $\mathbf S$ is banded and symmetric positive definite, so the factorization and each solve cost $O(n)$.
+\item Set $\mathbf U^0=\mathbf V^0=\mathbf 0$. For $k=0,1,\ldots$: evaluate $g^{k+1}$, solve Eq.~\eqref{eq:update1} for $\mathbf V^{k+1}$ with the stored factors, and update $\mathbf U^{k+1}$ with Eq.~\eqref{eq:update2}.
+\item At each step, recover the acceleration from $\mathbf M\ddot{\mathbf U}=g\mathbf f-\mathbf C\mathbf V-\mathbf K\mathbf U$ (one more stored factorization) and the root moment from Eq.~\eqref{eq:reaction}; keep the running maxima of $|M(0,t)|$, $|w(1,t)|$, and $|M(x,t)|$.
+\item March to $t_g+2.5\,T_1$, long enough for the peak, which can occur after the gust has passed, to be captured.
+\end{enumerate}
+Each step costs a few banded matrix--vector products and two banded solves, $O(n)$ in total. Only the LU factorization (\texttt{scipy.sparse.linalg.splu}) is taken from a library; the time integration is our own.
+
+%=====================================================================
+\section{Correct Implementation}\label{sec:verify}
+\subsection{Independent checks against exact solutions}
+A grid-refinement study alone cannot reveal a mistake in the equations, so we first compared the solver against three exact results that do not depend on our discretization (Fig.~\ref{fig:verify}).
+
+\paragraph{Natural frequencies.} For a uniform cantilever the exact frequencies are $\omega_k=(\beta_kL)^2\sqrt{EI/(mL^4)}$ with $\beta_kL=1.8751,\,4.6941,\,7.8548,\ldots$. The discrete frequencies converge to these at fourth order (Fig.~\ref{fig:verify}a); with $n=32$ the first three agree to $7\times10^{-9}$, $3\times10^{-7}$, and $3\times10^{-6}$. This checks $\mathbf K$, $\mathbf M$, and the boundary conditions together.
+
+\paragraph{Exact free vibration.} With initial deflection equal to the exact first mode shape $\varphi_1(x)=\cosh\beta_1x-\cos\beta_1x-\sigma_1(\sinh\beta_1x-\sin\beta_1x)$, $\sigma_1=(\cosh\beta_1+\cos\beta_1)/(\sinh\beta_1+\sin\beta_1)$, and zero velocity, the undamped spar vibrates as $w(x,t)=\varphi_1(x)\cos\omega_1t$, with root moment $M(0,t)=EI\varphi_1''(0)\cos\omega_1t=2\beta_1^2\cos\omega_1t$. This checks the time stepper, the mass matrix, and the reaction-based root moment against a closed-form space--time solution (Fig.~\ref{fig:verify}b), and it is the solution used for the convergence study below.
+
+\paragraph{Static limit: Lecture~19's tapered spar.} With $EI=1-x/2$, $m=1$, and $q=1$ ramped on slowly over ten first-mode periods with 5\% damping, the dynamic solution must settle onto Lecture~19's exact static solution, with tip deflection $w(1)=\tfrac56-\ln2=0.140186$ and root moment $M(0)=\tfrac12$. At $t=30\,T_1$ the computed values differ from these by relative errors of $8.3\times10^{-6}$ and $6.9\times10^{-6}$ (Fig.~\ref{fig:verify}c), checking the variable-$EI$ stiffness, the load vector, and the reaction formula.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=\textwidth]{verification.png}
+\caption{Independent checks. (a) Relative error in the first three natural frequencies of a uniform cantilever against the exact values. (b) Computed tip deflection against the exact free vibration $\varphi_1(1)\cos\omega_1t$. (c) Tip deflection and root moment of Lecture~19's tapered spar under a slowly applied, damped load, normalized by the exact static values.}\label{fig:verify}
+\end{figure}
+
+\subsection{Convergence in space and time}
+Using the exact free-vibration solution, we measured the maximum error over $0\le t\le2T_1$ in the tip deflection and the root moment (Fig.~\ref{fig:conv}, Table~\ref{tab:conv}). To isolate the spatial error we used a tiny time step, $\Delta t=T_1/20000$. To isolate the temporal error we used $n=32$, for which the spatial error is about $10^{-8}$.
+
+\begin{table}[H]\centering\small
+\caption{Maximum relative error against the exact free vibration and observed orders $p=\log_2(e_{\rm old}/e_{\rm new})$.}\label{tab:conv}
+\begin{tabular}{@{}rrr@{\hspace{2.5em}}rrr@{}}\toprule
+\multicolumn{3}{c}{Space ($\Delta t=T_1/20000$)} & \multicolumn{3}{c}{Time ($n=32$)}\\
+\cmidrule(r{2.5em}){1-3}\cmidrule{4-6}
+$n$ & root-moment error & $p$ & $\Delta t/T_1$ & root-moment error & $p$\\\midrule
+1 & $5.28\times10^{-2}$ & -- & 1/25 & $5.76\times10^{-2}$ & --\\
+2 & $5.39\times10^{-3}$ & 3.29 & 1/50 & $1.45\times10^{-2}$ & 1.99\\
+4 & $3.62\times10^{-4}$ & 3.90 & 1/100 & $3.63\times10^{-3}$ & 2.00\\
+8 & $2.29\times10^{-5}$ & 3.98 & 1/200 & $9.08\times10^{-4}$ & 2.00\\
+16 & $1.35\times10^{-6}$ & 4.08 & 1/400 & $2.27\times10^{-4}$ & 2.00\\
+ & & & 1/800 & $5.67\times10^{-5}$ & 2.00\\\bottomrule
+\end{tabular}
+\end{table}
+
+The observed orders approach four in space and two in time, as predicted by Eq.~\eqref{eq:globalerror}. The tip deflection errors are nearly identical to the root-moment errors. The reaction-based root moment therefore converges at the fourth-order rate of the displacements, whereas $EI\,w_{a,xx}$ evaluated at the root would converge only at second order (Lecture~19). Together with the exact-solution checks, this shows that the code converges, at the expected rates, to the solution of the correct equations.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.9\textwidth]{convergence_exact.png}
+\caption{Convergence against the exact free-vibration solution: (a) in space, with fourth-order slope; (b) in time, with second-order slope.}\label{fig:conv}
+\end{figure}
+
+\subsection{Choosing the grid and time step for the study}\label{sec:params}
+The gust study needs the peak root moment to better than about 0.1\%, so that differences between taper ratios and the one-mode model are well resolved. The most demanding cases are the shortest gusts ($t_g/T_1=0.1$), which excite the higher modes most, and the strongest taper. For these cases we compared the DAF with a reference computed at $n=64$ and $\Delta t=T_1/3200$ (Fig.~\ref{fig:resolution}). The mesh error falls at fourth order and is below $4\times10^{-6}$ at $n=32$ for every case. The time-step error falls at second order. At $\Delta t=T_1/800$ the worst case (short gust, $\lambda_c=0.3$) has a DAF error of $6\times10^{-4}$, and the resonant cases have errors below $10^{-5}$. The phase-error estimate~\eqref{eq:phase} agrees: at $\Delta t=T_1/800$ the third mode of the uniform spar ($\omega_3/\omega_1=17.5$) has $\omega_3\Delta t=0.14$ and a period error of only $0.16\%$. We therefore use $n=32$ and $\Delta t=T_1/800$ for all results. With 64 unknowns, one gust case of up to about 6000 steps runs in under a second, so the 1{,}000+ cases in the study are inexpensive. An RK4 solution at the same $n$ would need about 30 times as many steps, each with four stages, for stability alone.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.9\textwidth]{resolution.png}
+\caption{Relative error in the root-moment DAF against a fine reference ($n=64$, $\Delta t=T_1/3200$) for the most demanding cases. Vertical lines mark the chosen $n=32$ and $\Delta t=T_1/800$; the dotted line marks 0.1\%. The dashed reference lines have slopes 4 (a) and 2 (b).}\label{fig:resolution}
+\end{figure}
+
+%=====================================================================
+\section{Results}
+\subsection{Q1: Which gust duration is critical?}
+Figure~\ref{fig:daf}a shows the root-moment DAF over gust durations from $0.1T_1$ to $5T_1$. Very short gusts (left) are impulses: the gust passes before the wing can bend, and the peak root moment is well below its static value. Very long gusts (right) are quasi-static, and the DAF approaches one. Between these limits the response is resonant. The worst case is a gust lasting about $1.05$--$1.15\,T_1$, which raises the root bending moment to 1.55 (uniform), 1.51 ($\lambda_c=0.6$), and 1.46 ($\lambda_c=0.3$) times its quasi-static value. A peak tip-deflection DAF of 1.67--1.70 shows the same trend. The illustrative certification gust range, $0.18\le t_g/T_1\le2.13$ (shaded), contains this resonant peak. This is why certification requires a search over gust lengths for a flexible airplane: the critical gust is set by the wing's bending period, and a quasi-static analysis would under-predict the critical root moment by roughly a third.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=\textwidth]{daf_vs_duration.png}
+\caption{(a) Root-moment DAF versus gust duration for three taper ratios: full finite element model (solid) and single-mode model (dashed). (b) Percentage by which the single-mode model under-predicts the peak root moment. *Shaded: certification gust gradients $H=30$--$350$~ft mapped to $t_g/T_1$ for the illustrative wing ($T_1=\SI{0.5}{\second}$, $V=\SI{200}{\meter\per\second}$).}\label{fig:daf}
+\end{figure}
+
+\subsection{Q2: How does taper change the worst case?}
+To isolate the effect of taper, we repeated the gust-duration search for nine taper ratios, refining the location of each maximum with a parabolic fit in $\log t_g$ (Fig.~\ref{fig:taper}). Increasing the taper (smaller $\lambda_c$) monotonically lowers the worst-case root DAF, from 1.55 for the uniform spar to 1.43 at $\lambda_c=0.2$, and lengthens the tuned gust slightly, from $1.08\,T_1$ to $1.19\,T_1$. Taper moves mass and lift inboard and stiffness toward the root, which raises $\omega_1$ (by 16\% at $\lambda_c=0.3$) but lowers the ratio $\omega_2/\omega_1$ from 6.3 to 3.7. Because the second mode is closer to the first, the load is shared more evenly between them and their peaks do not add in phase, so the root overshoot is smaller. Taper therefore helps twice: for the same total lift, the static root moment at $\lambda_c=0.3$ is 18\% lower because more of the lift sits inboard, and the dynamic amplification on top of it is also smaller.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.6\textwidth]{taper_sweep.png}
+\caption{Worst-case (tuned) root-moment DAF and the tuned gust duration versus taper ratio, for the full model and the single-mode model.}\label{fig:taper}
+\end{figure}
+
+\subsection{Q3: Higher modes and the spanwise load}
+\paragraph{A single mode is not enough.} A common preliminary estimate keeps only the first bending mode: project Eq.~\eqref{eq:semidiscrete} onto $\boldsymbol\varphi_1$, march the scalar oscillator with the same trapezoid rule, and take the root moment as the modal amplitude times the root moment of $\boldsymbol\varphi_1$ (the mode-displacement method~\cite{wrightcooper}). The dashed lines in Fig.~\ref{fig:daf}a and the curves in Fig.~\ref{fig:daf}b show that this estimate is accurate only near $t_g\approx0.5T_1$. For short gusts it misses the higher modes, which the gust excites directly. For long gusts it misses the quasi-static contribution of the higher modes, so its DAF wrongly falls below one. Within the certification range, the single-mode model under-predicts the peak root moment by up to 11\% for the uniform spar, 22\% for $\lambda_c=0.6$, and 26\% for $\lambda_c=0.3$, and at the worst-case gust it predicts 1.30 instead of 1.46 for $\lambda_c=0.3$. The higher modes matter more for tapered wings precisely because their modes are closer together (Q2). A single-mode analysis is unconservative for exactly the tapered planforms that real aircraft use, which justifies a full spatial discretization.
+
+\paragraph{The spanwise envelope.} Figure~\ref{fig:envelope}a compares the maximum over time of $|M(x,t)|$ along the span with the static moment distribution. At the resonant duration the dynamic envelope lies above the static one everywhere, and its ratio to the static moment grows toward the tip (from 1.46 at the root to about 2.2 at $x=0.75$ for $\lambda_c=0.3$). The short gust ($t_g=0.25\,T_1$) is more striking. Its root moment is only 72\% of static, so a root-only check would dismiss it, yet outboard of about 40\% span its moment \emph{exceeds} the static value, reaching about twice the local static moment near $x=0.75$. The outboard stations respond to the second and third modes that a short gust excites, so the critical gust is not the same for every spanwise station. The root-moment histories in Fig.~\ref{fig:envelope}b show the mechanism. The resonant gust ($t_g=T_1$) pumps the first mode, and the peak occurs just after the gust ends. The short gust leaves a free vibration with strong higher-mode content. The long gust ($t_g=3T_1$) is followed almost exactly by the response, with DAF $\approx1.01$.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=\textwidth]{envelope_history.png}
+\caption{(a) Maximum over time of the bending moment along the span, normalized by the static root moment, compared with the static distributions (black). (b) Root-moment histories for $\lambda_c=0.3$ and three gust durations; dotted lines show the gust $g(t)$.}\label{fig:envelope}
+\end{figure}
+
+%=====================================================================
+\section{Discussion and Limitations}
+Our model isolates the structural dynamics of the gust problem, and several simplifications should be kept in mind. We use quasi-steady strip-theory lift that follows the gust instantly. Unsteady aerodynamics (gust penetration and the Küssner and Wagner lift build-up) would delay and smooth the load, and the aerodynamic damping from the wing's own motion, often larger than the structural damping, would reduce the DAF. In this sense our DAF values are conservative upper estimates. We also hold the fuselage fixed, whereas a free airplane heaves and pitches in a gust, and we model only the wing's bending, not torsion or engines and fuel as concentrated masses. The spar property scaling, Eq.~\eqref{eq:props}, is a simple geometric assumption rather than data for an actual wing, and the mapping onto the certification gust range uses illustrative values of $T_1$ and $V$. Finally, the root moment is the right sizing quantity only at the root; Fig.~\ref{fig:envelope} shows that the outboard structure should be checked against its own worst-case gust.
+
+Numerically, extending the study would be straightforward. Each of these physical refinements (unsteady aerodynamic states, rigid-body degrees of freedom, point masses) adds terms to the same linear system~\eqref{eq:semidiscrete}. The eigenvalue-based argument for the trapezoid rule would still apply, as long as the added terms keep the eigenvalues in the left half-plane.
+
+\section{Conclusion}
+We asked how hard a 1-cosine gust hits a flexible, tapered wing spar. We solved the damped Euler--Bernoulli IBVP with a method-of-lines scheme combining Lecture~19's cubic Hermite elements with the trapezoid rule, chosen because the semi-discrete eigenvalues lie on or near the imaginary axis and spread as $\Delta x^{-2}$. Explicit methods would need $\Delta t\propto\Delta x^2$ for stability alone, and BDF2 would add artificial damping comparable to the physical damping we wanted to study. The solver reproduces exact natural frequencies, an exact free vibration, and Lecture~19's exact static spar, and it converges at $O(\Delta x^4)+O(\Delta t^2)$. With $n=32$ and $\Delta t=T_1/800$, the root bending moment of the spar peaks at 1.43--1.55 times its quasi-static value for a gust lasting about $1.1\,T_1$, inside the certification gust range for a typical transport wing. Taper lowers this amplification, but it makes higher modes more important: a single-mode estimate under-predicts the peak root moment by up to 26\% in the certification range, and short gusts that barely load the root can double the outboard bending moments. For gust loads on tapered wings, the full space--time solution is necessary.
+
+\section{Group Contributions}
+\teamtodo{Replace this paragraph and table with each member's actual roles and percentages. The rubric requires that every member contributed meaningfully to at least one of Premise, Method, Implementation, or Results, and that the percentages are meaningful.}
+
+\begin{table}[htbp]\centering\small
+\caption{Technical responsibilities and estimated work allocation.}\label{tab:contributions}
+\begin{tabular}{@{}p{0.19\textwidth}p{0.63\textwidth}r@{}}\toprule
+Member & Technical work & Share \\\midrule
+Tanay Kalluri & \teamtodo{roles} & --\% \\
+Pranav Kathiresan & \teamtodo{roles} & --\% \\
+Vivek Limaye & \teamtodo{roles} & --\% \\\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Reproducibility}
+The complete code is organized as a repository:
+\begin{center}
+\teamtodo{insert GitHub URL, e.g.\ \url{https://github.com/tanaykalluri/AE-370-Project-2-Gust-Spar}}
+\end{center}
+The numerical method is kept separate from the studies. \texttt{src/spar.py} assembles the Hermite finite element matrices, the Rayleigh damping, and the root reaction. \texttt{src/timestep.py} contains our trapezoid integrator, and the RK4 and BDF2 integrators used only for the comparison in Fig.~\ref{fig:stability}. \texttt{src/study.py} defines the spar family, the gust, and the single-mode model. Four scripts reproduce every figure and number in this report: \texttt{01\_verification.py} (exact-solution checks and convergence, Figs.~\ref{fig:verify}--\ref{fig:conv}), \texttt{02\_stability.py} (eigenvalues and energy, Table~\ref{tab:eigs} and Fig.~\ref{fig:stability}), \texttt{03\_resolution.py} (choice of $n$ and $\Delta t$, Fig.~\ref{fig:resolution}), and \texttt{04\_gust\_study.py} (all results, Figs.~\ref{fig:setup}, \ref{fig:daf}--\ref{fig:envelope}). After \texttt{python -m pip install -r requirements.txt}, run them in order from the \texttt{scripts/} folder; figures are written to \texttt{figures/} and the underlying numbers to \texttt{results/} as JSON and CSV files.
+
+\section*{Acknowledgments}
+\teamtodo{Confirm and edit this description so it accurately reflects how your group used generative AI.} Generative AI (Anthropic's Claude) was used throughout this project: to explore candidate IBVPs and settle on the gust-loaded spar, to compare time steppers against the course's stability framework, to draft and debug the finite element and time-stepping code and the verification and study scripts, to generate the figures, and to draft the text of this report. The group reviewed the derivations against the AE~370 lecture notes, checked the code against the exact solutions reported in Section~\ref{sec:verify}, and is responsible for the final content.
+
+\begingroup\small
+\begin{thebibliography}{9}
+\bibitem{far25341} U.S.\ Code of Federal Regulations, Title 14, \S25.341, ``Gust and turbulence loads,'' \url{https://www.ecfr.gov/current/title-14/part-25/section-25.341}.
+\bibitem{wrightcooper} J.~R.~Wright and J.~E.~Cooper, \emph{Introduction to Aircraft Aeroelasticity and Loads}, 2nd ed., Wiley, 2015.
+\bibitem{newmark} N.~M.~Newmark, ``A method of computation for structural dynamics,'' \emph{Journal of the Engineering Mechanics Division, ASCE}, vol.~85, no.~EM3, pp.~67--94, 1959.
+\bibitem{leveque} R.~J.~LeVeque, \emph{Finite Difference Methods for Ordinary and Partial Differential Equations}, SIAM, 2007.
+\bibitem{ae370notes} A.~Goza, AE 370 \emph{Aerospace Numerical Methods}, lecture notes 10--21 (initial value problems, absolute stability, stiffness, finite elements for beams, and the method of lines), University of Illinois, Fall 2026.
+\end{thebibliography}
+\endgroup
+\end{document}
